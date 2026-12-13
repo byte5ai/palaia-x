@@ -1,0 +1,45 @@
+name: X add-on
+on: [pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.8.24"
+      - name: Test XDK and MCP with simulated responses
+        run: |
+          uv sync --locked --python 3.12
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+          uv run --frozen pytest -q
+      - name: Validate manifest and exercise MCP discovery with the palaia SDK
+        run: |
+          uvx --from 'git+https://github.com/byte5ai/palaia.git@d47b035711d46e988fdd38215e6096ce35228ddc#subdirectory=v3/sdk' palaia-addon validate .
+          uvx --from 'git+https://github.com/byte5ai/palaia.git@d47b035711d46e988fdd38215e6096ce35228ddc#subdirectory=v3/sdk' palaia-addon test .
+  container:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and verify the image without host networking
+        run: |
+          docker build --tag palaia-x:test .
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            palaia-x:test /app/.venv/bin/python -c 'import asyncio, server; assert len(asyncio.run(server.build().list_tools())) == 4'
