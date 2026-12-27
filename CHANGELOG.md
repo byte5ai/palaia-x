@@ -1,6 +1,6 @@
 # X add-on changelog
 
-## 0.1.1
+## 0.1.1 — 2026-12-28
 
 - Fixed: reading a profile failed although X had delivered it. Profiles include
   their follower and post counts again.
