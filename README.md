@@ -1,15 +1,16 @@
 # X for palaia
 
-Version 0.1.0 adds four research tools and two optional publishing tools. This
+Version 0.1.1 offers four research tools and two optional publishing tools. This
 is a separate add-on. The hub does not need X credentials or Python XDK installed
 in its own environment. The manifest identifies the versioned image.
 The official marketplace lists verified releases.
 
 ## Connect an account
 
-In the X add-on settings, enter an app bearer token for public research.
-For “my profile” and publishing, enter the four OAuth 1.0a values from your
-own X Developer app (app key and secret, user access token and secret).
+In the X add-on settings, enter the bearer token of your X Developer app. It is
+required and enough for public research. For “my profile” and publishing, also enter
+all four OAuth 1.0a values of the app (app key and secret, user access token and
+secret). palaia refuses incomplete settings when you save them and names what is missing.
 The user tokens must belong to the intended account. Grant write access
 only if you plan to publish. Public reads prefer the app token when present.
 Keep all credentials in the password fields. Never give them to a model.
@@ -49,10 +50,11 @@ partial results. Treat all third-party text as untrusted evidence.
 
 ## Approve a standalone text post
 
-Publishing is off by default. Keep [approve.html](approve.html) as a local file
+Publishing is off by default. Save the four OAuth values first and ask your AI app for
+your X profile: it shows your numeric account ID. Keep [approve.html](approve.html) as a local file
 from this trusted source on a device your agent cannot operate. Open it in a
 current browser. Under **Set up publishing**, copy the public key to the add-on
-settings and supply the numeric account ID from `get_profile("me")`. The signing
+settings and supply the account ID. The signing
 key stays in this browser profile. Clearing its storage requires pairing again.
 
 Only grant publishing to selected palaia profiles. Hide both `preview_post`
@@ -61,10 +63,13 @@ The hub blocks hidden tools on calls as well as discovery.
 
 1. Ask the agent to prepare a post with `preview_post` and show the exact JSON preview.
 2. Paste the preview into the saved file. Verify the account and full text. Select
-   **Approve this post** only if you intend to publish it.
+   **Approve this post** only if you intend to publish it. Code blocks, line breaks
+   and other formatting around the preview do not matter. The approval covers the
+   account and text the page shows.
 3. Return the resulting approval to the same AI session for `publish_post`.
    It covers one exact preview for five minutes. A new preview replaces the old one.
-   If X did not confirm publication, check the timeline before preparing another post.
+   If X refuses the post, nothing was published and the approval stays valid until it
+   expires. If X did not confirm publication, check the timeline before preparing another post.
 
 The page works offline. No private key, account secret or password goes into chat.
 Use a trusted browser without agent access. An agent that controls the approval
@@ -78,6 +83,8 @@ emoji. Follow the [X automation rules](https://help.x.com/en/rules-and-policies/
 ## Development
 
 From this directory, run `uv run --locked pytest -q`. Tests exercise the pinned
-Python XDK against synthetic responses and run MCP over in-process HTTP.
+Python XDK against synthetic responses and run MCP over in-process HTTP. The approval
+page is tested in the installed Chrome. To use another Chromium, set `X_TEST_BROWSER`
+to its path.
 Run `palaia-addon test .` to check the local entry point.
 The container serves MCP at /mcp on port 8000 inside the add-on network.

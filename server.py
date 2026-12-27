@@ -14,12 +14,27 @@ from xdk import ApiError, Client, OAuth1
 
 from publishing import install_publisher
 
-FIELDS = ["id", "username", "name", "description", "url", "public_metrics"]
+# X answers in the "post" vocabulary the XDK models require (public_metrics.post_count)
+# only when a request uses it. Otherwise it answers with the older tweet_count.
+PROFILE = dict(
+    user_fields=["id", "username", "name", "description", "url", "public_metrics"],
+    post_fields=["id"],
+)
 POST = dict(
     post_fields=["created_at", "author_id", "note_post", "referenced_posts", "conversation_id"],
     expansions=["author_id"],
     user_fields=["username"],
 )
+ACCOUNT = {
+    "X_KEY": "X app key",
+    "X_SECRET": "X app key secret",
+    "X_TOKEN": "X user access token",
+    "X_TOKEN_SECRET": "X user access token secret",
+}
+PUBLISHING = {
+    "X_USER_ID": "Account ID for publishing",
+    "X_APPROVAL_KEY": "Public key from the X approval page",
+}
 HANDLE = re.compile(r"[A-Za-z0-9_]{1,15}")
 ID = re.compile(r"[0-9]{1,20}")
 LINK = re.compile(
@@ -28,13 +43,33 @@ LINK = re.compile(
 )
 
 
+class SettingsError(Exception):
+    """Settings that cannot work. palaia shows the text to the person who saves them."""
+
+
+def publishing_enabled():
+    """Check that the optional settings are complete. Return whether publishing is set up."""
+    wants_publishing = any(os.getenv(name) for name in PUBLISHING)
+    needed = {**ACCOUNT, **PUBLISHING} if wants_publishing else ACCOUNT
+    missing = [title for name, title in needed.items() if not os.getenv(name)]
+    if missing and (wants_publishing or len(missing) < len(ACCOUNT)):
+        purpose = "Publishing" if wants_publishing else "Your X account"
+        raise SettingsError(f"{purpose} also needs: {', '.join(missing)}.")
+    if wants_publishing and not ID.fullmatch(os.environ["X_USER_ID"]):
+        raise SettingsError(
+            "The account ID for publishing is a number, not a handle. "
+            "Ask your AI app for your X profile to find it."
+        )
+    return wants_publishing
+
+
 @contextmanager
 def connection(user=False):
     bearer = os.getenv("X_BEARER")
     if bearer and not user:
         client = Client(bearer_token=bearer, timeout=5, max_retries=0)
     else:
-        keys = [os.getenv(f"X_{key}") for key in ("KEY", "SECRET", "TOKEN", "TOKEN_SECRET")]
+        keys = [os.getenv(name) for name in ACCOUNT]
         if not all(keys):
             raise ToolError("Add the missing X credentials in the add-on settings.")
         client = Client(
@@ -70,7 +105,7 @@ def profile(data):
     if not data:
         raise ToolError("This profile is unavailable. Check the handle or ID.")
     return {
-        **{k: data[k] for k in FIELDS if k in data},
+        **{k: data[k] for k in PROFILE["user_fields"] if k in data},
         "link": f"https://x.com/{data['username']}",
         "as_of": datetime.now(UTC).isoformat(),
     }
@@ -130,6 +165,7 @@ def window(start, end, archive):
 
 
 def build():
+    publishing = publishing_enabled()
     mcp = FastMCP("X", mask_error_details=True)
 
     @mcp.tool(annotations={"readOnlyHint": True})
@@ -151,12 +187,12 @@ def build():
         """Read @handle, numeric user ID or 'me' for the connected user."""
         with connection(user=account == "me") as client:
             if account == "me":
-                response = client.users.get_me(user_fields=FIELDS)
+                response = client.users.get_me(**PROFILE)
             elif ID.fullmatch(account):
-                response = client.users.get_by_id(id=account, user_fields=FIELDS)
+                response = client.users.get_by_id(id=account, **PROFILE)
             elif HANDLE.fullmatch(account.removeprefix("@")):
                 response = client.users.get_by_username(
-                    username=account.removeprefix("@"), user_fields=FIELDS
+                    username=account.removeprefix("@"), **PROFILE
                 )
             else:
                 raise ToolError("Enter @handle, a user ID or me.")
@@ -210,15 +246,22 @@ def build():
                 "end": end,
             }
 
-    if os.getenv("X_APPROVAL_KEY") and all(
-        os.getenv(f"X_{key}") for key in ("KEY", "SECRET", "TOKEN", "TOKEN_SECRET", "USER_ID")
-    ):
-        install_publisher(mcp, connection)
+    if publishing:
+        try:
+            install_publisher(mcp, connection)
+        except ValueError:
+            raise SettingsError(
+                "The public key is not valid. Copy it again from the X approval page."
+            ) from None
     return mcp
 
 
 if __name__ == "__main__":
+    try:
+        app = build()
+    except SettingsError as error:
+        sys.exit(str(error))
     if "--http" in sys.argv:
-        build().run(transport="http", host="0.0.0.0", port=8000)
+        app.run(transport="http", host="0.0.0.0", port=8000)
     else:
-        build().run()
+        app.run()

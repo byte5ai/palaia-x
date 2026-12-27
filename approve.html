@@ -51,32 +51,47 @@ async function setup() {
   el("publicKey").textContent = encode(await crypto.subtle.exportKey("raw",pair.publicKey));
   preview();
 }
+// Signs what is shown, not how the paste was formatted. Must match signed_bytes() in publishing.py.
+function signedBytes(p) {
+  return new TextEncoder().encode([p.action,p.id,p.handle,p.nonce,p.expires,p.text].join("\n"));
+}
+// AI apps add a code block, line breaks or the rest of the tool result around the preview.
+function parse(raw) {
+  const value = JSON.parse(raw.slice(raw.indexOf("{"),raw.lastIndexOf("}")+1));
+  const p = value.preview ?? value;
+  if (p.action !== "palaia.x.publish.v2" || !/^\w{1,15}$/.test(p.handle) ||
+      !/^\d{1,20}$/.test(p.id) || !/^[0-9a-f]{32}$/.test(p.nonce) ||
+      typeof p.text !== "string" || !Number.isInteger(p.expires)) throw Error();
+  return p;
+}
 function preview() {
   el("review").hidden = el("result").hidden = true;
   el("notice").textContent = "";
   const raw = el("input").value.trim();
   if (!raw || !pair) return;
+  let p;
   try {
-    const p = JSON.parse(raw);
-    if (p.action !== "palaia.x.publish" || !/^\w{1,15}$/.test(p.handle) ||
-        !/^\d{1,20}$/.test(p.id) || typeof p.text !== "string" ||
-        !Number.isInteger(p.expires) || p.expires*1000 <= Date.now()) throw Error();
-    el("account").textContent = "@"+p.handle+" · ID "+p.id+" · Expires "+new Date(p.expires*1000).toLocaleTimeString();
-    el("post").textContent = p.text;
-    el("review").hidden = false;
-    el("approve").disabled = false;
-    el("approve").onclick = async () => {
-      el("approve").disabled = true;
-      if (p.expires*1000 <= Date.now()) return preview();
-      const bytes = new TextEncoder().encode(raw);
-      const signature = await crypto.subtle.sign("Ed25519",pair.privateKey,bytes);
-      if (raw !== el("input").value.trim()) return;
-      el("signature").textContent = encode(signature);
-      el("result").hidden = false;
-    };
+    p = parse(raw);
   } catch {
-    el("notice").textContent = "Paste the complete preview or request a fresh one.";
+    el("notice").textContent = "This is not a complete preview. Copy it again from your AI app, from the first { to the last }.";
+    return;
   }
+  if (p.expires*1000 <= Date.now()) {
+    el("notice").textContent = "This preview has expired. Ask your AI app for a new one.";
+    return;
+  }
+  el("account").textContent = "@"+p.handle+" · ID "+p.id+" · Expires "+new Date(p.expires*1000).toLocaleTimeString();
+  el("post").textContent = p.text;
+  el("review").hidden = false;
+  el("approve").disabled = false;
+  el("approve").onclick = async () => {
+    el("approve").disabled = true;
+    if (p.expires*1000 <= Date.now()) return preview();
+    const signature = await crypto.subtle.sign("Ed25519",pair.privateKey,signedBytes(p));
+    if (raw !== el("input").value.trim()) return;
+    el("signature").textContent = encode(signature);
+    el("result").hidden = false;
+  };
 }
 el("input").oninput = preview;
 setup().catch(() => {
