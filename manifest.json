@@ -5,7 +5,7 @@
   "kind": "container",
   "source": {
     "type": "image",
-    "value": "ghcr.io/byte5ai/palaia-x:0.1.0"
+    "value": "ghcr.io/byte5ai/palaia-x:0.1.1"
   },
   "permissions": [
     "network"
@@ -25,7 +25,8 @@
       },
       "x_key": {
         "type": "secret",
-        "title": "X app key"
+        "title": "X app key",
+        "description": "Needed with the next three fields to ask about your own profile or to publish. Fill in all four or none."
       },
       "x_secret": {
         "type": "secret",
@@ -42,13 +43,16 @@
       "x_user_id": {
         "type": "string",
         "title": "Account ID for publishing",
-        "description": "Enter your numeric X user ID to lock publishing to this account."
+        "description": "Your numeric X user ID, so that only this account can publish. Save your account's four fields first, then ask your AI app for your X profile to find it."
       },
       "x_approval_key": {
         "type": "string",
         "title": "Public key from the X approval page",
-        "description": "Leave blank for read-only access. Each post requires approval in your browser."
+        "description": "Leave this and the account ID blank for read-only access. Each post requires approval in your browser."
       }
-    }
+    },
+    "required": [
+      "x_bearer"
+    ]
   }
 }

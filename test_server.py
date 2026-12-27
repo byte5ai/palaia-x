@@ -3,6 +3,10 @@
 import asyncio
 import base64
 import json
+import os
+import pathlib
+import subprocess
+import sys
 
 import pytest
 import requests
@@ -11,9 +15,10 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 import publishing
-from server import build
+from server import SettingsError, build
 
 USER = {"id": "123", "username": "reader", "name": "Reader"}
+METRICS = {"followers_count": 7, "following_count": 1, "listed_count": 0}
 POST = {
     "id": "456",
     "text": "short",
@@ -37,8 +42,8 @@ pytestmark = pytest.mark.anyio
 def traffic(monkeypatch):
     for k in ["KEY", "SECRET", "TOKEN", "TOKEN_SECRET", "BEARER"]:
         monkeypatch.setenv("X_" + k, "fixture")
-    monkeypatch.setenv("X_USER_ID", "123")
-    monkeypatch.delenv("X_APPROVAL_KEY", raising=False)
+    for k in ["USER_ID", "APPROVAL_KEY"]:
+        monkeypatch.delenv("X_" + k, raising=False)
     calls = []
     responses = []
 
@@ -59,6 +64,7 @@ def traffic(monkeypatch):
 
 @pytest.fixture
 def writable(monkeypatch, traffic):
+    monkeypatch.setenv("X_USER_ID", "123")
     monkeypatch.setenv(
         "X_APPROVAL_KEY", base64.b64encode(KEY.public_key().public_bytes_raw()).decode()
     )
@@ -128,8 +134,62 @@ async def test_errors(traffic, status, phrase):
         assert len(calls) == 1
 
 
-def sign(raw):
-    return {"approval": base64.b64encode(KEY.sign(raw.encode())).decode()}
+async def test_profile_metrics_in_the_vocabulary_x_answers_with(traffic, monkeypatch):
+    """X names the post count after the request: post_count only if it has post.fields."""
+
+    def answer(self, request, **kwargs):
+        name = "post_count" if "post.fields=" in request.url else "tweet_count"
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(
+            {"data": {**USER, "public_metrics": {**METRICS, name: 42}}}
+        ).encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, "send", answer)
+    async with Client(build()) as c:
+        for account in ["@reader", "123", "me"]:
+            result = await c.call_tool("get_profile", {"account": account})
+            assert result.data["public_metrics"] == {**METRICS, "post_count": 42}
+
+
+@pytest.mark.parametrize(
+    ("changes", "phrase"),
+    [
+        ({"X_TOKEN_SECRET": ""}, "also needs: X user access token secret"),
+        ({"X_APPROVAL_KEY": "set"}, "also needs: Account ID for publishing"),
+        ({"X_USER_ID": "123"}, "also needs: Public key"),
+        ({"X_USER_ID": "123", "X_APPROVAL_KEY": "set", "X_KEY": ""}, "also needs: X app key"),
+        ({"X_USER_ID": "@reader", "X_APPROVAL_KEY": "set"}, "is a number"),
+        ({"X_USER_ID": "123", "X_APPROVAL_KEY": "bm90IGEga2V5"}, "public key is not valid"),
+    ],
+)
+async def test_unusable_settings_are_refused(traffic, monkeypatch, changes, phrase):
+    for name, value in changes.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SettingsError, match=phrase):
+        build()
+
+
+def test_refused_settings_end_the_start_with_only_the_reason():
+    """palaia shows the last lines of an add-on that stops at once."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("X_")}
+    run = subprocess.run(
+        [sys.executable, "server.py", "--http"],
+        cwd=pathlib.Path(__file__).parent,
+        env={**env, "X_USER_ID": "123"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 1
+    assert run.stderr.startswith("Publishing also needs: X app key,")
+    assert "Traceback" not in run.stderr
+
+
+def sign(entry, **changes):
+    signed = publishing.signed_bytes({**entry, **changes})
+    return {"approval": base64.b64encode(KEY.sign(signed)).decode()}
 
 
 async def preview(c, responses):
@@ -155,7 +215,7 @@ async def test_one_write(writable, traffic):
         approval = sign(raw)
         for client, args in [
             (other, approval),
-            (c, sign(raw + "!")),
+            (c, sign(raw, text="Hello?")),
             (c, {**approval, "reply": "456"}),
         ]:
             with pytest.raises(ToolError):
@@ -190,6 +250,48 @@ async def test_expired_rotated_and_timeout(writable, traffic, monkeypatch):
         with pytest.raises(ToolError, match="unconfirmed"):
             await c.call_tool("publish_post", approval)
         with pytest.raises(ToolError):
+            await c.call_tool("publish_post", approval)
+        assert sum(r.method == "POST" for r in calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "phrase"),
+    [(400, "text"), (402, "credits"), (403, "write access"), (429, "limit"), (422, "refused")],
+)
+async def test_refusal_publishes_nothing_and_keeps_the_approval(writable, traffic, failure, phrase):
+    calls, responses = traffic
+    async with Client(writable) as c:
+        approval = sign(await preview(c, responses))
+        responses.extend([(200, {"data": USER}), (failure, {"detail": "sensitive test value"})])
+        with pytest.raises(ToolError, match="Nothing was published") as exc:
+            await c.call_tool("publish_post", approval)
+        assert phrase in str(exc.value) and "sensitive" not in str(exc.value)
+        responses.extend([(200, {"data": USER}), (201, {"data": {"id": "789", "text": "Hello!"}})])
+        assert (await c.call_tool("publish_post", approval)).data["id"] == "789"
+
+
+async def test_failed_account_check_keeps_the_approval(writable, traffic):
+    calls, responses = traffic
+    async with Client(writable) as c:
+        approval = sign(await preview(c, responses))
+        for status in (0, 429, 503):
+            responses.append((status, {}))
+            with pytest.raises(ToolError, match="Nothing was published"):
+                await c.call_tool("publish_post", approval)
+        assert all(r.method == "GET" for r in calls)
+        responses.extend([(200, {"data": USER}), (201, {"data": {"id": "789", "text": "Hello!"}})])
+        assert (await c.call_tool("publish_post", approval)).data["id"] == "789"
+
+
+@pytest.mark.parametrize("status", [0, 408, 500, 503])
+async def test_unclear_outcome_never_publishes_twice(writable, traffic, status):
+    calls, responses = traffic
+    async with Client(writable) as c:
+        approval = sign(await preview(c, responses))
+        responses.extend([(200, {"data": USER}), (status, {})])
+        with pytest.raises(ToolError, match="unconfirmed"):
+            await c.call_tool("publish_post", approval)
+        with pytest.raises(ToolError, match="No current preview"):
             await c.call_tool("publish_post", approval)
         assert sum(r.method == "POST" for r in calls) == 1
 
@@ -251,7 +353,8 @@ async def test_empty_partial_and_continuation(traffic):
 async def test_missing_and_rotated_credentials(traffic, monkeypatch):
     calls, responses = traffic
     monkeypatch.delenv("X_BEARER")
-    monkeypatch.delenv("X_TOKEN_SECRET")
+    for k in ["KEY", "SECRET", "TOKEN", "TOKEN_SECRET"]:
+        monkeypatch.delenv("X_" + k)
     async with Client(build()) as c:
         with pytest.raises(ToolError, match="credentials"):
             await c.call_tool("get_profile", {"account": "me"})
