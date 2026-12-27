@@ -6,7 +6,7 @@ import pathlib
 
 import pytest
 from fastmcp import Client
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 from server import build
 from test_server import USER, traffic  # noqa: F401
@@ -31,7 +31,7 @@ async def page():
         )
         page = await browser.new_page()
         await page.goto(PAGE)
-        await page.wait_for_function("document.getElementById('publicKey').textContent")
+        await expect(page.locator("#publicKey")).not_to_be_empty()
         yield page
         await browser.close()
 
